@@ -38,11 +38,15 @@ jobs:
         working-directory: edk2-msm
         run: |
           set -euo pipefail
-          # build.sh does not create OUTDIR (its mkdir for ${OUTDIR}/workspace
-          # is called without -p), so make it first.
-          mkdir -p out-polaris
-          ./build.sh --device polaris --outputdir out-polaris
-          ls -l out-polaris
+          # OUTDIR must be absolute: build.sh exports WORKSPACE="${OUTDIR}/workspace"
+          # and EDK2 os.chdir()s into it later, so a relative path breaks after any
+          # pushd (FileNotFoundError: 'out-polaris/workspace').
+          # build.sh also never creates OUTDIR itself, hence the mkdir.
+          OUT="$PWD/out-polaris"
+          mkdir -p "$OUT"
+          echo "output dir: $OUT"
+          ./build.sh --device polaris --outputdir "$OUT"
+          ls -l "$OUT"
 
       - name: Record and sanity-check the image
         working-directory: edk2-msm
@@ -62,9 +66,12 @@ jobs:
             echo "format: not ANDROID! - check how this image is meant to be loaded"
           fi
           test "$SIZE" -gt 1048576 || { echo "::error::image smaller than 1 MiB"; exit 1; }
-          sha256sum "$IMG" | tee out-polaris/sha256.txt
-          cp "$IMG" out-polaris/boot-polaris.img
-          cp out-polaris/sha256.txt out-polaris/firmware-sha256.txt
+          sha256sum "$IMG" | tee out-polaris/firmware-sha256.txt
+          # Keep the upstream name; only copy when the build used a different one
+          # (cp onto itself fails under set -e).
+          if [ "$IMG" != "out-polaris/boot-polaris.img" ]; then
+            cp -f "$IMG" out-polaris/boot-polaris.img
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
