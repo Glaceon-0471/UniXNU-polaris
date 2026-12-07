@@ -1,0 +1,76 @@
+name: polaris UEFI firmware
+# Builds boot-polaris.img from luuu20309/edk2-msm (branch polaris-build).
+#
+# The device repository cannot build this: EDK2 needs a Linux host toolchain
+# (gcc-aarch64, iasl, nasm) and the firmware lives in a separate repository with
+# five submodules. The upstream branch ships its own working recipe in
+# .github/workflows/polaris-only.yml; this mirrors it, with an explicit output
+# directory and a size/sha256 record so the artifact can be identified later.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'edk2-msm branch or tag to build'
+        default: 'polaris-build'
+        type: string
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Clone edk2-msm with submodules
+        run: |
+          set -euo pipefail
+          git clone --branch "${{ inputs.ref }}" --recurse-submodules \
+            https://github.com/luuu20309/edk2-msm.git edk2-msm
+          git -C edk2-msm log -1 --format='edk2-msm %H %ad %s' --date=short
+          git -C edk2-msm submodule status --recursive | head -20
+
+      - name: Install required packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential uuid-dev clang llvm iasl nasm \
+            gcc-aarch64-linux-gnu abootimg python3-pil python3-git gettext bison flex
+
+      - name: Build the polaris image
+        working-directory: edk2-msm
+        run: |
+          set -euo pipefail
+          # build.sh does not create OUTDIR (its mkdir for ${OUTDIR}/workspace
+          # is called without -p), so make it first.
+          mkdir -p out-polaris
+          ./build.sh --device polaris --outputdir out-polaris
+          ls -l out-polaris
+
+      - name: Record and sanity-check the image
+        working-directory: edk2-msm
+        run: |
+          set -euo pipefail
+          IMG=$(ls out-polaris/boot-polaris*.img | head -1)
+          echo "image: $IMG"
+          SIZE=$(stat -c %s "$IMG")
+          echo "size : $SIZE bytes"
+          echo "head : $(xxd -l 16 -p "$IMG")"
+          # A fastboot-bootable Android image starts with 'ANDROID!'; a raw UEFI
+          # image does not. Print it rather than assert, so an upstream format
+          # change is visible instead of fatal.
+          if [ "$(head -c 8 "$IMG")" = "ANDROID!" ]; then
+            echo "format: Android boot image (fastboot boot)"
+          else
+            echo "format: not ANDROID! - check how this image is meant to be loaded"
+          fi
+          test "$SIZE" -gt 1048576 || { echo "::error::image smaller than 1 MiB"; exit 1; }
+          sha256sum "$IMG" | tee out-polaris/sha256.txt
+          cp "$IMG" out-polaris/boot-polaris.img
+          cp out-polaris/sha256.txt out-polaris/firmware-sha256.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: polaris-firmware
+          path: |
+            edk2-msm/out-polaris/boot-polaris.img
+            edk2-msm/out-polaris/firmware-sha256.txt
+            edk2-msm/out-polaris/*.log
+          if-no-files-found: error
